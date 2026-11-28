@@ -182,26 +182,33 @@ def build_preview(
     from PIL import Image
     import numpy as np
 
+    # Load SCI (+ optional WHT) only. Touching every CompImageHDU (.data)
+    # would decompress CTX/DQ tiles too -- costly on Rice L3 coadds.
+    _skip_preview = {'WHT', 'WEIGHT', 'WGT', 'CTX', 'DQ', 'ERR', 'HDRTAB'}
     with fits.open(reference, memmap=True) as hdul:
         data = None
         weight = None
         for hdu in hdul:
-            arr = getattr(hdu, 'data', None)
-            if arr is None or getattr(arr, 'ndim', 0) < 2:
-                continue
             name = str(getattr(hdu, 'name', '') or '').upper()
             if name in {'WHT', 'WEIGHT', 'WGT'}:
-                weight = np.asarray(arr, dtype=float)
+                arr = getattr(hdu, 'data', None)
+                if arr is not None and getattr(arr, 'ndim', 0) >= 2:
+                    weight = np.asarray(arr, dtype=float)
                 continue
-            if data is None and name in {'', 'PRIMARY', 'SCI'}:
+            if data is not None:
+                continue
+            if name not in {'', 'PRIMARY', 'SCI'}:
+                continue
+            arr = getattr(hdu, 'data', None)
+            if arr is not None and getattr(arr, 'ndim', 0) >= 2:
                 data = np.asarray(arr, dtype=float)
         if data is None:
             for hdu in hdul:
+                name = str(getattr(hdu, 'name', '') or '').upper()
+                if name in _skip_preview:
+                    continue
                 arr = getattr(hdu, 'data', None)
                 if arr is not None and getattr(arr, 'ndim', 0) >= 2:
-                    name = str(getattr(hdu, 'name', '') or '').upper()
-                    if name in {'WHT', 'WEIGHT', 'WGT', 'CTX', 'DQ', 'ERR'}:
-                        continue
                     data = np.asarray(arr, dtype=float)
                     break
     if data is None:

@@ -425,7 +425,9 @@ def _log_times(path: Path, *, detailed: bool = True) -> tuple[datetime | None, d
 
 
 def _science_chip_shapes(hdul) -> list[tuple[int, int]]:
-    """Chip sizes from NAXIS cards only — never load pixel arrays."""
+    """Chip sizes from header cards only -- never load pixel arrays."""
+    from .sky import image_shape_from_header
+
     shapes: list[tuple[int, int]] = []
     for hdu in hdul:
         cards = getattr(hdu, 'header', None)
@@ -434,21 +436,21 @@ def _science_chip_shapes(hdul) -> list[tuple[int, int]]:
         name = str(getattr(hdu, 'name', '') or '').upper()
         if name and not name.startswith('SCI') and name not in {'', 'PRIMARY'}:
             continue
-        try:
-            naxis = int(cards.get('NAXIS') or 0)
-        except (TypeError, ValueError):
+        shape = image_shape_from_header(cards)
+        if shape is None:
             continue
-        if naxis < 2:
-            continue
-        try:
-            nx = int(cards['NAXIS1'])
-            ny = int(cards['NAXIS2'])
-        except (KeyError, TypeError, ValueError):
-            continue
+        ny, nx = shape
         n_plane = 1
+        try:
+            naxis = int(cards.get('NAXIS') or cards.get('ZNAXIS') or 0)
+        except (TypeError, ValueError):
+            naxis = 2
         if naxis >= 3:
             try:
-                n_plane = max(1, int(cards.get('NAXIS3') or 1))
+                n_plane = max(
+                    1,
+                    int(cards.get('NAXIS3') or cards.get('ZNAXIS3') or 1),
+                )
             except (TypeError, ValueError):
                 n_plane = 1
         if name.startswith('SCI'):

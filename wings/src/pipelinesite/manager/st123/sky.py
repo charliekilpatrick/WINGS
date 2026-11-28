@@ -15,6 +15,45 @@ def _header_get(header, *keys):
     return None
 
 
+def image_shape_from_header(header) -> tuple[int, int] | None:
+    """
+    Return ``(ny, nx)`` for an image HDU header.
+
+    Plain ``ImageHDU`` / ``PrimaryHDU`` use ``NAXIS1/2``. Astropy
+    ``CompImageHDU.header`` already unwraps those to the image size. Raw
+    cfitsio tile-compressed table headers keep the image size on
+    ``ZNAXIS*`` (with ``ZIMAGE`` / ``ZCMPTYPE``); prefer those so mosaic
+    area / WCS sizing stays correct. Returns ``None`` when the header is
+    not a 2-D image.
+    """
+    if header is None:
+        return None
+    compressed = header.get('ZIMAGE') in (True, 'T', 't') or 'ZCMPTYPE' in header
+    if compressed:
+        try:
+            nx = int(header['ZNAXIS1'])
+            ny = int(header['ZNAXIS2'])
+        except (KeyError, TypeError, ValueError):
+            nx = ny = None
+        else:
+            if nx > 0 and ny > 0:
+                return int(ny), int(nx)
+    try:
+        naxis = int(header.get('NAXIS') or 0)
+    except (TypeError, ValueError):
+        naxis = 0
+    if naxis < 2:
+        return None
+    try:
+        nx = int(header['NAXIS1'])
+        ny = int(header['NAXIS2'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if nx <= 0 or ny <= 0:
+        return None
+    return int(ny), int(nx)
+
+
 def _science_filter_from_cards(header) -> str | None:
     """Return the non-CLEAR filter from ACS/WFC3-style FILTER/FILTER1/FILTER2 cards."""
     from .st123api import display_filter
@@ -363,11 +402,9 @@ def read_image_header(path: Path) -> dict[str, Any]:
         meta['exptime'] = None if exptime is None else float(exptime)
     except (TypeError, ValueError):
         meta['exptime'] = None
-    try:
-        meta['nx'] = int(header['NAXIS1'])
-        meta['ny'] = int(header['NAXIS2'])
-    except (KeyError, TypeError, ValueError):
-        pass
+    shape = image_shape_from_header(header)
+    if shape is not None:
+        meta['ny'], meta['nx'] = int(shape[0]), int(shape[1])
 
     cd = _cd_matrix(header)
     try:
