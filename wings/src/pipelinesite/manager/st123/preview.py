@@ -20,7 +20,7 @@ from .sky import apply_north_up_east_left, read_image_header, reference_heading
 
 # Sharp enough for a full-width viewer; modern codecs keep bytes down.
 DEFAULT_MAX_DIM = 2800
-PREVIEW_VERSION = 13
+PREVIEW_VERSION = 15
 WEBP_QUALITY = 82
 AVIF_QUALITY = 80
 JPEG_QUALITY = 90

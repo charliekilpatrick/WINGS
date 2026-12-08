@@ -10,6 +10,7 @@ from django.views.decorators.http import require_GET, require_POST
 from pathlib import Path
 
 from manager.st123.config import find_target, target_config
+from manager.st123.preview import PREVIEW_VERSION
 from manager.st123.programs import find_program
 from manager.st123.gaia import format_wcs_quality, load_gaia_overlay
 from manager.st123.hdf5_export import ensure_catalog_hdf5
@@ -75,6 +76,7 @@ def target_detail(request, name):
     if status.get('viewer_ready') or status.get('reference_image') or status.get('mosaics'):
         warm_mosaic_previews(spec.base_dir)
     status['preview_static_base'] = mosaic_preview_static_base_url(spec.base_dir)
+    status['preview_version'] = PREVIEW_VERSION
     return render(
         request,
         'campaign/target.html',

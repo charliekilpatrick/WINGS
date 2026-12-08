@@ -205,6 +205,7 @@
              data-sources-url="{% url 'manager:target_sources' campaign.target.name %}"
              data-photometry-url-template="{% url 'manager:target_source_photometry' campaign.target.name 0 %}"
              data-preview-static="{{ campaign.preview_static_base|default:'' }}"
+             data-preview-version="{{ campaign.preview_version|default:'' }}"
              data-image-id="{{ campaign.reference.id|default:'' }}">
           <canvas></canvas>
           <div class="viewer-hud is-empty" data-sky-hud></div>
@@ -240,5 +241,5 @@
 {% endblock %}
 
 {% block script %}
-<script src="{% static 'manager/campaign.js' %}"></script>
+<script src="{% static 'manager/campaign.js' %}?v={{ campaign.preview_version|default:'1' }}"></script>
 {% endblock %}

@@ -334,6 +334,7 @@
     var sourcesUrl = root.dataset.sourcesUrl;
     var photometryUrlTemplate = root.dataset.photometryUrlTemplate || '';
     var previewStaticBase = root.dataset.previewStatic || '';
+    var previewVersion = root.dataset.previewVersion || '';
     var selectedImageId = root.dataset.imageId || '';
     var ctx = canvas.getContext('2d');
     var displayBitmap = null;
@@ -958,9 +959,11 @@
           urls.push(staticUrls.jpeg);
         }
       }
-      if (previewStaticBase && imageId) {
-        // Match preview._publish_static cache-bust when static_urls are absent.
-        var bust = '?v=13';
+      if (previewStaticBase && imageId && previewVersion) {
+        // Same cache-bust as preview._publish_static. A frozen query
+        // (the old "?v=13") is immutable in nginx and the browser, so it
+        // kept serving the pre-alignment bitmap under the current WCS.
+        var bust = '?v=' + previewVersion;
         urls.push(previewStaticBase + imageId + '.webp' + bust);
         urls.push(previewStaticBase + imageId + '.avif' + bust);
         urls.push(previewStaticBase + imageId + '.jpg' + bust);
