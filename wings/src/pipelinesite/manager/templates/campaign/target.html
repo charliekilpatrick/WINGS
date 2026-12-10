@@ -216,6 +216,7 @@
           <button type="button" class="viewer-toggle is-on" data-show-quality aria-pressed="true">Quality DOLPHOT sources</button>
           <button type="button" class="viewer-toggle" data-show-cut aria-pressed="false">Quality-cut DOLPHOT sources</button>
           <button type="button" class="viewer-toggle is-on" data-show-gaia aria-pressed="true">Gaia alignment sources</button>
+          <button type="button" class="viewer-toggle is-on" data-gaia-absolute aria-pressed="true">Absolute WCS only</button>
         </div>
         <p data-source-count class="campaign-sub"></p>
         <div class="viewer-legend">
@@ -241,5 +242,5 @@
 {% endblock %}
 
 {% block script %}
-<script src="{% static 'manager/campaign.js' %}?v={{ campaign.preview_version|default:'1' }}"></script>
+<script src="{% static 'manager/campaign.js' %}?v=16"></script>
 {% endblock %}

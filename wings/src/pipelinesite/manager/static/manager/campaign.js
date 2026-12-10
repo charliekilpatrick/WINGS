@@ -350,6 +350,7 @@
     var showQuality = true;
     var showCut = false;
     var showGaia = true;
+    var gaiaAbsoluteOnly = true;
     var selected = null;
     var selectedKind = null;
     var sourcesCache = {};
@@ -542,6 +543,16 @@
       ctx.stroke();
     }
 
+    function visibleGaia() {
+      if (!showGaia) {
+        return [];
+      }
+      if (!gaiaAbsoluteOnly) {
+        return gaiaStars;
+      }
+      return gaiaStars.filter(function (star) { return !!star.used; });
+    }
+
     function draw() {
       ctx.fillStyle = '#f4f6f8';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -560,11 +571,9 @@
         ctx.lineWidth = 1.25;
         ctx.stroke();
       });
-      if (showGaia) {
-        gaiaStars.forEach(function (star) {
-          drawGaiaMark(sourceToCanvas(star), star.used, false);
-        });
-      }
+      visibleGaia().forEach(function (star) {
+        drawGaiaMark(sourceToCanvas(star), star.used, false);
+      });
       if (selected) {
         var p = sourceToCanvas(selected);
         if (selectedKind === 'gaia') {
@@ -596,7 +605,7 @@
 
     function nearest(x, y) {
       var srcHit = nearestIn(visibleSources(), x, y, 18);
-      var gaiaHit = showGaia ? nearestIn(gaiaStars, x, y, 22) : null;
+      var gaiaHit = nearestIn(visibleGaia(), x, y, 22);
       if (gaiaHit && (!srcHit || gaiaHit.dist <= srcHit.dist)) {
         return { kind: 'gaia', item: gaiaHit.item };
       }
@@ -864,7 +873,19 @@
         ensureRejects(selectedImageId).then(function () { draw(); });
       }
     });
-    bindToggle(scope.querySelector('[data-show-gaia]'), function (on) { showGaia = on; });
+    bindToggle(scope.querySelector('[data-show-gaia]'), function (on) {
+      showGaia = on;
+      updateGaiaCount();
+    });
+    bindToggle(scope.querySelector('[data-gaia-absolute]'), function (on) {
+      gaiaAbsoluteOnly = on;
+      if (selectedKind === 'gaia' && selected && visibleGaia().indexOf(selected) < 0) {
+        selected = null;
+        selectedKind = null;
+        showSelected();
+      }
+      updateGaiaCount();
+    });
 
     window.addEventListener('resize', function () {
       if (gotoMark) {
@@ -895,6 +916,27 @@
         });
       }
       return resolved.pathname + resolved.search;
+    }
+
+    function updateGaiaCount() {
+      var gaiaCount = scope.querySelector('[data-gaia-count]');
+      if (!gaiaCount) {
+        return;
+      }
+      var nOn = gaiaInfo && gaiaInfo.n_on_image ? gaiaInfo.n_on_image : gaiaStars.length;
+      var nUsed = gaiaInfo && gaiaInfo.n_used != null
+        ? gaiaInfo.n_used
+        : gaiaStars.filter(function (star) { return star.used; }).length;
+      if (!nOn) {
+        gaiaCount.textContent = 'No Gaia alignment stars on this image';
+        return;
+      }
+      if (showGaia && gaiaAbsoluteOnly) {
+        gaiaCount.textContent = 'Showing ' + nUsed + ' Gaia stars that set the absolute WCS'
+          + ' (' + nUsed + ' / ' + nOn + ' on this frame)';
+        return;
+      }
+      gaiaCount.textContent = nUsed + ' / ' + nOn + ' Gaia stars used for absolute WCS';
     }
 
     function applyPayload(payload, keepIndex, keepGaia) {
@@ -929,14 +971,7 @@
       if (heading && meta && meta.heading) {
         heading.textContent = meta.heading;
       }
-      var gaiaCount = scope.querySelector('[data-gaia-count]');
-      if (gaiaCount) {
-        gaiaCount.textContent = payload.wcs_quality || (
-          gaiaInfo.n_on_image
-            ? gaiaInfo.n_used + ' / ' + gaiaInfo.n_on_image + ' Gaia stars used for absolute WCS'
-            : 'No Gaia alignment stars on this image'
-        );
-      }
+      updateGaiaCount();
       showSelected();
       if (gotoMark) {
         gotoSky(gotoMark.ra, gotoMark.dec);
