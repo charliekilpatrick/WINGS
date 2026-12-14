@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -140,6 +141,100 @@ def pid_is_running(pid: int | None) -> bool:
     except (OSError, ValueError):
         return False
     return True
+
+
+# Console-script names -> campaign stage keys. A stage stays "in progress"
+# while one of these is running against the target directory, including
+# reductions started outside the WINGS job runner.
+_STAGE_ARGV_NAMES = {
+    'download': 'download',
+    'align': 'align',
+    'mosaic': 'mosaic',
+    'dolphot-prep': 'prepare_dolphot',
+    'run-dolphot': 'run_dolphot',
+    'dolphot-hdf5': 'combine_catalogs',
+}
+
+_STATE_LABELS = {
+    'running': 'in progress',
+    'completed': 'completed',
+    'pending': 'pending',
+    'error': 'error',
+    'skipped': 'skipped',
+}
+
+_LIVE_SCAN: tuple[float, list[tuple[str, list[str]]]] | None = None
+
+
+def state_label(state: str) -> str:
+    return _STATE_LABELS.get(state, state)
+
+
+def _read_proc_argv(pid_dir: Path) -> list[str]:
+    try:
+        raw = (pid_dir / 'cmdline').read_bytes()
+    except OSError:
+        return []
+    if not raw:
+        return []
+    return [part for part in raw.decode('utf-8', 'replace').split('\x00') if part]
+
+
+def _stage_key_from_argv(argv: list[str]) -> str | None:
+    for token in argv:
+        name = Path(token).name
+        key = _STAGE_ARGV_NAMES.get(name)
+        if key:
+            return key
+    return None
+
+
+def _argv_targets_root(argv: list[str], root: str) -> bool:
+    prefix = root + os.sep
+    for token in argv:
+        if token == root or token.startswith(prefix):
+            return True
+    return False
+
+
+def _live_stage_argv() -> list[tuple[str, list[str]]]:
+    """Stage processes on this host, cached for a couple of seconds."""
+    global _LIVE_SCAN
+    now = time.monotonic()
+    if _LIVE_SCAN is not None and now - _LIVE_SCAN[0] < 2.0:
+        return _LIVE_SCAN[1]
+    hits: list[tuple[str, list[str]]] = []
+    proc = Path('/proc')
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        argv = _read_proc_argv(entry)
+        key = _stage_key_from_argv(argv)
+        if key:
+            hits.append((key, argv))
+    _LIVE_SCAN = (now, hits)
+    return hits
+
+
+def live_stage_keys(base_dir: Path) -> set[str]:
+    """Campaign stages whose CLI is currently running in ``base_dir``."""
+    raw = str(base_dir)
+    try:
+        root = str(Path(base_dir).resolve())
+    except OSError:
+        root = raw
+    roots = {item for item in (raw, root) if item}
+    if not roots:
+        return set()
+    keys: set[str] = set()
+    for key, argv in _live_stage_argv():
+        if any(_argv_targets_root(argv, item) for item in roots):
+            keys.add(key)
+    return keys
 
 
 def _is_science_fits_name(name: str) -> bool:
@@ -478,16 +573,29 @@ def _header_value(header, *keys):
     return None
 
 
+def _fits_file_ready(path: Path) -> bool:
+    """True when the file is a complete FITS (2880-byte records, not mid-write)."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return False
+    return size >= 2880 and size % 2880 == 0
+
+
 def _fits_metadata(path: Path, download_root: Path) -> dict[str, Any]:
     try:
         mtime = path.stat().st_mtime
     except OSError:
         mtime = 0.0
+    ready = _fits_file_ready(path)
     cache_key = (str(path), mtime)
-    cached = _FITS_META_CACHE.get(cache_key)
-    if cached is not None:
-        return dict(cached)
+    if ready:
+        cached = _FITS_META_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
     meta = _fits_metadata_uncached(path, download_root)
+    if not ready:
+        return meta
     if len(_FITS_META_CACHE) >= _FITS_META_CACHE_MAX:
         _FITS_META_CACHE.clear()
     _FITS_META_CACHE[cache_key] = meta
@@ -531,6 +639,8 @@ def _fits_metadata_uncached(path: Path, download_root: Path) -> dict[str, Any]:
         'n_sci': 0,
         'size_display': None,
     }
+    if not _fits_file_ready(path):
+        return meta
     try:
         from astropy.io import fits
     except Exception:
@@ -1233,6 +1343,198 @@ def _mark_reference_mags(mags: list[dict[str, Any]], header: dict[str, Any] | No
     return mags
 
 
+def _filter_key(instrument: str | None, filt: str | None) -> str:
+    return f'{str(instrument or "").upper()}|{str(filt or "").upper()}'
+
+
+def build_cmd_catalog(
+    base_dir: Path,
+    *,
+    image_id: str | None = None,
+    good_only: bool = True,
+) -> dict[str, Any] | None:
+    """
+    Compact CMD payload: available filters + per-source AB mags / QA.
+
+    Default *good_only* keeps sources that pass :func:`quality_cuts`
+    (type=1, |sharp|<=0.3, crowd<=0.5 unless overridden by settings).
+    """
+    from .preview import build_preview
+
+    preview = build_preview(base_dir, image_id=image_id)
+    display_path = Path(str(preview.get('source') or '')) if preview and preview.get('source') else None
+    if display_path is None or not display_path.is_file():
+        display_path = resolve_display_image(base_dir, image_id)
+    phot = discover_phot_for_display(base_dir, image_id=image_id, display_path=display_path)
+    if phot is None or not phot.is_file():
+        return None
+    stamp = discover_reference_for_phot(phot, base_dir) or discover_reference_image(base_dir)
+    stamp_header = read_image_header(stamp) if stamp else {}
+    header = {
+        'path': str(stamp) if stamp else None,
+        'instrument': stamp_header.get('instrument'),
+        'filter': stamp_header.get('filter'),
+        'photflam': stamp_header.get('photflam'),
+        'photplam': stamp_header.get('photplam'),
+        'wcs': stamp_header.get('wcs'),
+    }
+    cuts = quality_cuts()
+    cache_stamp = {
+        'phot': str(phot.resolve()),
+        'phot_mtime': phot.stat().st_mtime,
+        'good_only': bool(good_only),
+        'cuts': {
+            'types': list(cuts.get('types') or ()),
+            'sharp_max': cuts.get('sharp_max'),
+            'crowd_max': cuts.get('crowd_max'),
+            'snr_min': cuts.get('snr_min'),
+        },
+    }
+    cache_path = status_dir(base_dir) / (
+        'cmd_'
+        + ''.join(ch if ch.isalnum() or ch in '._-' else '_' for ch in str(image_id or 'default'))[:80]
+        + ('_good' if good_only else '_all')
+        + '.json'
+    )
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text())
+            if cached.get('stamp') == cache_stamp and isinstance(cached.get('payload'), dict):
+                return cached['payload']
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+
+    sources = catalog_sources(
+        phot,
+        cuts=cuts,
+        reference=stamp,
+        wcs=stamp_header.get('wcs'),
+        header=header,
+        base_dir=base_dir,
+    )
+    filter_map: dict[str, dict[str, str]] = {}
+    rows: list[dict[str, Any]] = []
+    for src in sources:
+        if good_only and not src.get('passed'):
+            continue
+        mags: dict[str, dict[str, Any]] = {}
+        for mag in src.get('mags') or []:
+            if mag.get('is_limit'):
+                continue
+            key = _filter_key(mag.get('instrument'), mag.get('filter'))
+            if '|' not in key or key.endswith('|'):
+                continue
+            filter_map[key] = {
+                'id': key,
+                'instrument': str(mag.get('instrument') or ''),
+                'filter': str(mag.get('filter') or ''),
+                'label': str(mag.get('name') or key.replace('|', ' ')),
+            }
+            mags[key] = {
+                'mag': _round_overlay(mag.get('mag'), 4),
+                'magerr': _round_overlay(mag.get('magerr'), 4),
+                'snr': _round_overlay(mag.get('snr'), 2),
+            }
+        if not mags:
+            continue
+        rows.append(
+            {
+                'index': src.get('index'),
+                'ra': _round_overlay(src.get('ra'), 7),
+                'dec': _round_overlay(src.get('dec'), 7),
+                'x': _round_overlay(src.get('x'), 2),
+                'y': _round_overlay(src.get('y'), 2),
+                'snr': _round_overlay(src.get('snr'), 2),
+                'sharp': _round_overlay(src.get('sharp'), 3),
+                'crowd': _round_overlay(src.get('crowd'), 3),
+                'chi': _round_overlay(src.get('chi'), 3),
+                'roundness': _round_overlay(src.get('roundness'), 3),
+                'type': src.get('type'),
+                'passed': bool(src.get('passed')),
+                'mags': mags,
+            }
+        )
+
+    filters = sorted(
+        filter_map.values(),
+        key=lambda row: (row.get('instrument') or '', row.get('filter') or ''),
+    )
+    ids = [row['id'] for row in filters]
+    # Prefer the filter pair with the most mutual detections (FOV overlap),
+    # then fall back to a conventional optical F606W-F814W / F814W CMD.
+    pair_counts: dict[tuple[str, str], int] = {}
+    mag_counts: dict[str, int] = {key: 0 for key in ids}
+    for row in rows:
+        present = [key for key in ids if key in (row.get('mags') or {})]
+        for key in present:
+            mag_counts[key] = mag_counts.get(key, 0) + 1
+        for i, left in enumerate(present):
+            for right in present[i + 1 :]:
+                pair = (left, right) if left <= right else (right, left)
+                pair_counts[pair] = pair_counts.get(pair, 0) + 1
+    default_blue = None
+    default_red = None
+    if pair_counts:
+        preferred = {
+            ('ACS|F606W', 'ACS|F814W'),
+            ('WFC3|F606W', 'WFC3|F814W'),
+            ('WFPC2|F606W', 'WFPC2|F814W'),
+        }
+        # Prefer a conventional optical CMD only when it has real overlap;
+        # otherwise take the pair with the most mutual detections.
+        best_pair = None
+        best_score = -1
+        for pair, count in pair_counts.items():
+            canon = pair if pair[0] <= pair[1] else (pair[1], pair[0])
+            bonus = 50 if canon in preferred and count >= 50 else 0
+            score = count + bonus
+            if score > best_score:
+                best_score = score
+                best_pair = pair
+        if best_pair is not None:
+            left, right = best_pair
+            if 'F606W' in left and 'F814W' in right:
+                default_blue, default_red = left, right
+            elif 'F606W' in right and 'F814W' in left:
+                default_blue, default_red = right, left
+            else:
+                order = {key: i for i, key in enumerate(ids)}
+                default_blue, default_red = (
+                    (left, right)
+                    if order.get(left, 0) <= order.get(right, 0)
+                    else (right, left)
+                )
+    if default_blue is None:
+        default_blue = 'WFPC2|F606W' if 'WFPC2|F606W' in ids else (ids[0] if ids else None)
+    if default_red is None:
+        default_red = 'WFPC2|F814W' if 'WFPC2|F814W' in ids else (
+            ids[1] if len(ids) > 1 else default_blue
+        )
+    default_mag = default_red or default_blue
+    if mag_counts.get(default_mag or '', 0) == 0 and mag_counts:
+        default_mag = max(mag_counts, key=mag_counts.get)
+    payload = {
+        'phot': phot.name,
+        'stem': phot.stem,
+        'cuts': cache_stamp['cuts'],
+        'good_only': bool(good_only),
+        'filters': filters,
+        'defaults': {
+            'blue': default_blue,
+            'red': default_red,
+            'mag': default_mag,
+        },
+        'n_catalog': len(sources),
+        'n_returned': len(rows),
+        'sources': rows,
+    }
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache_path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps({'stamp': cache_stamp, 'payload': payload}, default=str))
+    tmp.replace(cache_path)
+    return payload
+
+
 def catalog_sources(
     phot: Path,
     *,
@@ -1431,6 +1733,7 @@ def infer_stages(
     unusable = stored_unusable or (
         (not empty_mast) and is_unusable_hst_download(base_dir)
     )
+    live = live_stage_keys(base_dir)
     rows = []
     for spec in STAGES:
         record = stored_stages.get(spec.key) or {}
@@ -1458,6 +1761,10 @@ def infer_stages(
             state = 'completed'
         else:
             state = 'pending'
+        # Products can land while the stage CLI is still running. That
+        # process, not the first file on disk, is what finishes the step.
+        if spec.key in live:
+            state = 'running'
 
         start = _parse_stored_time(record.get('started_at'))
         end = _parse_stored_time(record.get('ended_at'))
@@ -1486,6 +1793,7 @@ def infer_stages(
                 'cli': spec.cli,
                 'description': spec.description,
                 'state': state,
+                'state_label': state_label(state),
                 'started_at': _format_timestamp(start),
                 'ended_at': _format_timestamp(end),
                 'seconds': seconds,
@@ -1535,6 +1843,19 @@ def dispatch_availability(target=None, jobs=None, max_jobs=None) -> dict[str, An
             'allowed': False,
             'reason': 'target_running',
             'message': f'A job is already running for {label}. Wait for it to finish.',
+            'running': len(live),
+            'max_jobs': limit,
+            'jobs': live,
+        }
+    # jobs is None on the live page. An external reduction (no status.json
+    # pid) still occupies the target until its stage CLI exits.
+    external_root = getattr(target, 'base_dir', None) if target is not None else None
+    if jobs is None and external_root and live_stage_keys(Path(external_root)):
+        label = getattr(target, 'display_name', None) or getattr(target, 'name', None) or 'this target'
+        return {
+            'allowed': False,
+            'reason': 'target_running',
+            'message': f'A stage is already in progress for {label}. Wait for it to finish.',
             'running': len(live),
             'max_jobs': limit,
             'jobs': live,
@@ -1682,7 +2003,7 @@ def list_campaign_targets(program: str | None = None, *, refresh_distances: bool
         flag = mast_flags.get(target.name) or {}
         new_data = bool(flag.get('new_available'))
         n_new_obs = int(flag.get('n_pending') or 0)
-        if job:
+        if job or any(row['state'] == 'running' for row in stages):
             job_state = 'running'
         elif new_data:
             job_state = 'new'
@@ -1754,7 +2075,7 @@ def _file_mtime(path: Path) -> float:
         return 0.0
 
 
-def load_page_inventory(base_dir: Path) -> dict[str, Any] | None:
+def _read_page_inventory(base_dir: Path) -> dict[str, Any] | None:
     path = page_inventory_path(base_dir)
     if not path.is_file():
         return None
@@ -1762,7 +2083,12 @@ def load_page_inventory(base_dir: Path) -> dict[str, Any] | None:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
-    if data.get('stamp') != _page_inventory_stamp(base_dir):
+    return data if isinstance(data, dict) else None
+
+
+def load_page_inventory(base_dir: Path) -> dict[str, Any] | None:
+    data = _read_page_inventory(base_dir)
+    if data is None or data.get('stamp') != _page_inventory_stamp(base_dir):
         return None
     return data
 
@@ -1831,14 +2157,95 @@ def build_page_inventory(base_dir: Path, stored: dict[str, Any] | None = None) -
 def warm_page_inventory(base_dir: Path) -> None:
     if load_page_inventory(base_dir) is not None:
         return
+    _schedule_page_inventory_refresh(base_dir, force=True)
+
+
+_INVENTORY_REFRESH_MIN_SECONDS = 45.0
+_EMPTY_PAGE_INVENTORY = {
+    'images': [],
+    'n_images': 0,
+    'catalogs': [],
+    'mosaics': [],
+    'has_catalog': False,
+    'reference_image': None,
+    'reference': {},
+    'viewer_ready': False,
+}
+
+
+def _page_inventory_age(base_dir: Path) -> float:
+    path = page_inventory_path(base_dir)
+    try:
+        return max(0.0, time.time() - path.stat().st_mtime)
+    except OSError:
+        return 1e9
+
+
+def _page_inventory_needs_refresh(base_dir: Path, raw: dict[str, Any] | None) -> bool:
+    if raw is None or raw.get('stamp') != _page_inventory_stamp(base_dir):
+        return True
+    try:
+        return 'download' in live_stage_keys(base_dir)
+    except Exception:
+        return False
+
+
+def _schedule_page_inventory_refresh(base_dir: Path, *, force: bool = False) -> None:
+    """Rebuild the page inventory off the request thread.
+
+    A flock keeps the three gunicorn workers from scanning the same tree at once.
+    """
+    root = Path(base_dir)
+    if (
+        not force
+        and page_inventory_path(root).is_file()
+        and _page_inventory_age(root) < _INVENTORY_REFRESH_MIN_SECONDS
+    ):
+        return
+    lock_path = page_inventory_path(root).with_name('page_inventory.lock')
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, 'a')
+    except OSError:
+        return
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return
 
     def _run() -> None:
         try:
-            build_page_inventory(base_dir)
+            build_page_inventory(root)
         except Exception:
             return
+        finally:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                handle.close()
 
     threading.Thread(target=_run, name='page-inventory', daemon=True).start()
+
+
+def page_inventory_payload(base_dir: Path) -> dict[str, Any]:
+    """Cached image list for the target page.
+
+    The HTTP handler must not open every FITS file. A download of hundreds of
+    frames outlives the gunicorn worker timeout, so the table never leaves
+    "Loading image metadata...". Serve the last cache and refresh behind it.
+    """
+    root = Path(base_dir)
+    raw = _read_page_inventory(root)
+    pending = _page_inventory_needs_refresh(root, raw)
+    if pending:
+        _schedule_page_inventory_refresh(root)
+    if raw is None:
+        body = dict(_EMPTY_PAGE_INVENTORY)
+    else:
+        body = {key: value for key, value in raw.items() if key != 'stamp'}
+    body['pending'] = pending
+    return body
 
 
 def warm_mosaic_previews(base_dir: Path) -> None:
@@ -2099,7 +2506,9 @@ def build_campaign_status(
         if n_images is None:
             n_images = len(images)
     job_state = stored.get('state') or 'idle'
-    if job_state == 'running' and not pid_is_running(stored.get('pid')):
+    if any(row['state'] == 'running' for row in stages):
+        job_state = 'running'
+    elif job_state == 'running' and not pid_is_running(stored.get('pid')):
         job_state = stored.get('error') and 'error' or 'stale'
     distance = lookup_host_distance(
         host=target.host,
@@ -2151,6 +2560,7 @@ def build_campaign_status(
         },
         'job': {
             'state': job_state,
+            'state_label': state_label(job_state),
             'pid': stored.get('pid'),
             'started_at': stored.get('started_at'),
             'ended_at': stored.get('ended_at'),

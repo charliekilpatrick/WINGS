@@ -87,6 +87,39 @@ class ProgramSyncTests(SimpleTestCase):
             self.assertIn('ngc7814', names)
             self.assertNotIn('ngc157', names)
 
+    def test_sync_keeps_manual_targets(self):
+        from manager.st123.program_sync import sync_program_targets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry = root / 'campaign_targets.json'
+            registry.write_text(
+                '{"program_id":"18338","targets":[{"name":"ngc1365",'
+                '"display_name":"NGC 1365","source":"manual","ready":true,'
+                '"ra":53.4,"dec":-36.1}]}'
+            )
+            result = sync_program_targets(
+                program='18338',
+                registry_path=registry,
+                root=root,
+                visit_html=_VISIT_HTML,
+                mast_rows=[
+                    {
+                        'target_name': 'NGC7814',
+                        'key': 'NGC7814',
+                        'ra': 10.0,
+                        'dec': 16.0,
+                        'instruments': ('WFC3',),
+                        'obs_id': 'iexx01',
+                        'public': True,
+                    }
+                ],
+                create_dirs=False,
+            )
+            names = [row['name'] for row in result['targets']]
+            self.assertIn('ngc1365', names)
+            self.assertIn('ngc7814', names)
+
     def test_program_registries_stay_separate(self):
         from manager.st123.config import campaign_registry_path
         from manager.st123.program_sync import sync_program_targets

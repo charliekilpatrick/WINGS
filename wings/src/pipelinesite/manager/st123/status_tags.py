@@ -58,7 +58,7 @@ def derive_status_tag(
 def status_label_for_row(tag: str, *, n_images: int = 0, n_new_obs: int = 0, remaining: list[str] | None = None) -> str:
     remaining = remaining or []
     if tag == 'running':
-        return 'running'
+        return 'in progress'
     if tag == 'new_data':
         return f'new data available ({n_new_obs})' if n_new_obs else 'new data available'
     if tag == 'empty_mast':

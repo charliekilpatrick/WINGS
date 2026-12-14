@@ -3,7 +3,7 @@
 
 {% block extra_head %}
 <title>{{ campaign.target.display_name }} — {{ program_short }}</title>
-<link rel="stylesheet" href="{% static 'manager/campaign.css' %}">
+<link rel="stylesheet" href="{% static 'manager/campaign.css' %}?v=20">
 {% endblock %}
 
 {% block body %}
@@ -32,7 +32,7 @@
         {% endif %}
         <li><span class="k">Coordinates</span><span>{{ campaign.target.ra_sex }} {{ campaign.target.dec_sex }}</span></li>
         <li><span class="k">Base directory</span><span>{{ campaign.target.base_dir }}</span></li>
-        <li><span class="k">Job</span><span data-job-state class="state state-{{ campaign.job.state }}">{{ campaign.job.state }}</span></li>
+        <li><span class="k">Job</span><span data-job-state class="state state-{{ campaign.job.state }}">{{ campaign.job.state_label|default:campaign.job.state }}</span></li>
       </ul>
     </div>
     <div class="card">
@@ -64,7 +64,7 @@
     <div class="stage-chip" data-stage-key="{{ stage.key }}">
       <div class="n">{{ stage.cli }}</div>
       <div class="t">{{ stage.label }}</div>
-      <div class="state state-{{ stage.state }}" data-stage-state>{{ stage.state }}</div>
+      <div class="state state-{{ stage.state }}" data-stage-state>{{ stage.state_label|default:stage.state }}</div>
       <div class="d" data-stage-duration>{{ stage.duration|default:"—" }}</div>
     </div>
     {% endfor %}
@@ -86,10 +86,10 @@
         </thead>
         <tbody>
           {% for stage in campaign.stages %}
-          <tr>
+          <tr data-stage-key="{{ stage.key }}">
             <td>{{ stage.label }}</td>
             <td><code>{{ stage.cli }}</code></td>
-            <td><span class="state state-{{ stage.state }}">{{ stage.state }}</span></td>
+            <td><span class="state state-{{ stage.state }}" data-stage-state>{{ stage.state_label|default:stage.state }}</span></td>
             <td>{{ stage.duration|default:"—" }}</td>
             <td>{{ stage.started_at|default:"—" }}</td>
             <td>{{ stage.ended_at|default:"—" }}</td>
@@ -119,24 +119,14 @@
           </tr>
         </thead>
         <tbody data-images-body>
-          {% for image in campaign.images %}
-          <tr>
-            <td>{{ image.filename }}</td>
-            <td>{{ image.telescope }}</td>
-            <td>{{ image.instrument }}</td>
-            <td>{{ image.filter }}</td>
-            <td>{% if image.exptime %}{{ image.exptime|floatformat:1 }}{% else %}—{% endif %}</td>
-            <td>{{ image.date_obs|default:"—" }}</td>
-            <td>{% if image.ra %}{{ image.ra|floatformat:5 }}{% else %}—{% endif %}</td>
-            <td>{% if image.dec %}{{ image.dec|floatformat:5 }}{% else %}—{% endif %}</td>
-            <td>{{ image.size_display|default:"—" }}</td>
-            <td>{{ image.obsid }}</td>
-          </tr>
-          {% empty %}
           <tr data-images-placeholder><td colspan="10">{% if campaign.n_images %}Loading image metadata…{% else %}No downloaded science images yet.{% endif %}</td></tr>
-          {% endfor %}
         </tbody>
       </table>
+    </div>
+    <div class="image-pager" data-image-pager hidden>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-image-prev>Previous</button>
+      <span data-image-range></span>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-image-next>Next</button>
     </div>
   </div>
 
@@ -184,6 +174,7 @@
     </p>
     {% endif %}
     {% if campaign.viewer_ready %}
+    <p data-tns-count class="campaign-sub">Loading TNS transients…</p>
     <div class="viewer-shell">
       <div>
         <form class="goto-sky" data-goto-sky>
@@ -216,6 +207,7 @@
           <button type="button" class="viewer-toggle is-on" data-show-quality aria-pressed="true">Quality DOLPHOT sources</button>
           <button type="button" class="viewer-toggle" data-show-cut aria-pressed="false">Quality-cut DOLPHOT sources</button>
           <button type="button" class="viewer-toggle is-on" data-show-gaia aria-pressed="true">Gaia alignment sources</button>
+          <button type="button" class="viewer-toggle is-on" data-show-tns aria-pressed="true">TNS transients</button>
           <button type="button" class="viewer-toggle is-on" data-gaia-absolute aria-pressed="true">Absolute WCS only</button>
         </div>
         <p data-source-count class="campaign-sub"></p>
@@ -223,6 +215,7 @@
           <span><i class="swatch swatch-quality"></i> Quality</span>
           <span><i class="swatch swatch-cut"></i> Quality-cut</span>
           <span><i class="swatch swatch-gaia"></i> Gaia</span>
+          <span><i class="swatch swatch-tns"></i> TNS</span>
         </div>
         <div data-source-info class="source-card">Click a source to inspect it.</div>
       </div>
@@ -234,6 +227,43 @@
       <p class="campaign-sub" data-photometry-status>Click a DOLPHOT source to load its photometry.</p>
       <div class="photometry-tables" data-photometry-tables></div>
     </div>
+    <div class="cmd-panel" data-cmd-panel
+         data-cmd-url="{% url 'manager:target_cmd' campaign.target.name %}"
+         data-photometry-url-template="{% url 'manager:target_source_photometry' campaign.target.name 0 %}"
+         data-image-id="{{ campaign.reference.id|default:'' }}">
+      <div class="cmd-panel-head">
+        <h3>CMD Viewer</h3>
+        <p class="campaign-sub" data-cmd-status>Loading catalog filters…</p>
+      </div>
+      <div class="cmd-controls">
+        <label>Blue
+          <select data-cmd-blue></select>
+        </label>
+        <label>Red
+          <select data-cmd-red></select>
+        </label>
+        <label>Magnitude
+          <select data-cmd-mag></select>
+        </label>
+        <label class="cmd-good-toggle">
+          <input type="checkbox" data-cmd-good checked>
+          Good DOLPHOT sources only
+        </label>
+        <button type="button" class="viewer-toggle" data-cmd-plot>Update CMD</button>
+      </div>
+      <div class="cmd-layout">
+        <div class="cmd-frame" data-cmd-plot-host></div>
+        <div class="cmd-side">
+          <div class="viewer-legend">
+            <span><i class="swatch swatch-quality"></i> Plotted sources</span>
+            <span><i class="swatch swatch-cut"></i> Selected</span>
+          </div>
+          <p class="campaign-sub" data-cmd-count></p>
+          <p class="campaign-sub">Scroll to zoom, drag to pan, double-click to reset. Axes start at the full data range.</p>
+          <div data-cmd-info class="source-card">Click a CMD point to inspect photometry and DOLPHOT metadata.</div>
+        </div>
+      </div>
+    </div>
     {% else %}
     <p>No mosaic or reference image yet.</p>
     {% endif %}
@@ -242,5 +272,6 @@
 {% endblock %}
 
 {% block script %}
-<script src="{% static 'manager/campaign.js' %}?v=16"></script>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+<script src="{% static 'manager/campaign.js' %}?v=23"></script>
 {% endblock %}

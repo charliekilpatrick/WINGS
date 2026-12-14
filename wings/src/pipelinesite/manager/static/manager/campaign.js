@@ -30,23 +30,22 @@
     }
     function apply(data) {
       (data.stages || []).forEach(function (stage) {
-        var chip = document.querySelector('[data-stage-key="' + stage.key + '"]');
-        if (!chip) {
-          return;
-        }
-        var state = chip.querySelector('[data-stage-state]');
-        var dur = chip.querySelector('[data-stage-duration]');
-        if (state) {
-          state.textContent = stage.state;
-          state.className = 'state state-' + stage.state;
-        }
-        if (dur) {
-          dur.textContent = stage.duration || '—';
-        }
+        var label = stage.state_label || stage.state;
+        document.querySelectorAll('[data-stage-key="' + stage.key + '"]').forEach(function (node) {
+          var state = node.querySelector('[data-stage-state]');
+          var dur = node.querySelector('[data-stage-duration]');
+          if (state) {
+            state.textContent = label;
+            state.className = 'state state-' + stage.state;
+          }
+          if (dur) {
+            dur.textContent = stage.duration || '—';
+          }
+        });
       });
       var jobState = document.querySelector('[data-job-state]');
       if (jobState && data.job) {
-        jobState.textContent = data.job.state;
+        jobState.textContent = data.job.state_label || data.job.state;
         jobState.className = 'state state-' + data.job.state;
       }
       if (data.dispatch) {
@@ -341,6 +340,8 @@
     var sources = [];
     var gaiaStars = [];
     var gaiaInfo = null;
+    var tnsObjects = [];
+    var tnsInfo = null;
     var meta = null;
     var scale = 1;
     var tx = 0;
@@ -350,6 +351,7 @@
     var showQuality = true;
     var showCut = false;
     var showGaia = true;
+    var showTns = true;
     var gaiaAbsoluteOnly = true;
     var selected = null;
     var selectedKind = null;
@@ -553,6 +555,26 @@
       return gaiaStars.filter(function (star) { return !!star.used; });
     }
 
+    function visibleTns() {
+      if (!showTns) {
+        return [];
+      }
+      return tnsObjects;
+    }
+
+    function drawTnsMark(p, highlight) {
+      var r = highlight ? 9 : 7;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - r);
+      ctx.lineTo(p.x + r, p.y);
+      ctx.lineTo(p.x, p.y + r);
+      ctx.lineTo(p.x - r, p.y);
+      ctx.closePath();
+      ctx.strokeStyle = highlight ? 'rgba(214, 39, 112, 1)' : 'rgba(214, 39, 112, 0.95)';
+      ctx.lineWidth = highlight ? 2.2 : 1.6;
+      ctx.stroke();
+    }
+
     function draw() {
       ctx.fillStyle = '#f4f6f8';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -574,10 +596,19 @@
       visibleGaia().forEach(function (star) {
         drawGaiaMark(sourceToCanvas(star), star.used, false);
       });
+      visibleTns().forEach(function (obj) {
+        var p = sourceToCanvas(obj);
+        if (p.x < -20 || p.y < -20 || p.x > canvas.width + 20 || p.y > canvas.height + 20) {
+          return;
+        }
+        drawTnsMark(p, false);
+      });
       if (selected) {
         var p = sourceToCanvas(selected);
         if (selectedKind === 'gaia') {
           drawGaiaMark(p, true, true);
+        } else if (selectedKind === 'tns') {
+          drawTnsMark(p, true);
         } else {
           ctx.beginPath();
           ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
@@ -604,15 +635,16 @@
     }
 
     function nearest(x, y) {
-      var srcHit = nearestIn(visibleSources(), x, y, 18);
-      var gaiaHit = nearestIn(visibleGaia(), x, y, 22);
-      if (gaiaHit && (!srcHit || gaiaHit.dist <= srcHit.dist)) {
-        return { kind: 'gaia', item: gaiaHit.item };
+      var hits = [
+        { kind: 'tns', hit: nearestIn(visibleTns(), x, y, 20) },
+        { kind: 'gaia', hit: nearestIn(visibleGaia(), x, y, 22) },
+        { kind: 'source', hit: nearestIn(visibleSources(), x, y, 18) }
+      ].filter(function (row) { return row.hit; });
+      if (!hits.length) {
+        return null;
       }
-      if (srcHit) {
-        return { kind: 'source', item: srcHit.item };
-      }
-      return null;
+      hits.sort(function (a, b) { return a.hit.dist - b.hit.dist; });
+      return { kind: hits[0].kind, item: hits[0].hit.item };
     }
 
     function photometryUrlFor(index) {
@@ -659,7 +691,9 @@
         resetPhotometryPanel(
           selectedKind === 'gaia'
             ? 'Gaia sources have no DOLPHOT photometry.'
-            : 'Click a DOLPHOT source to load its photometry.'
+            : selectedKind === 'tns'
+              ? 'TNS transients have no DOLPHOT photometry.'
+              : 'Click a DOLPHOT source to load its photometry.'
         );
         return;
       }
@@ -707,6 +741,31 @@
       }
       if (!selected) {
         box.textContent = 'Click a source to inspect it.';
+        openPhotometry();
+        return;
+      }
+      if (selectedKind === 'tns') {
+        var magText = selected.discoverymag == null
+          ? ''
+          : Number(selected.discoverymag).toFixed(2) + (selected.filter ? ' ' + selected.filter : '');
+        box.innerHTML =
+          '<div class="source-title">' + esc(selected.name || 'TNS transient') + '</div>' +
+          '<div>Classification = ' + esc(selected.classification || 'Unclassified') + '</div>' +
+          (selected.discoverydate ? '<div>Discovery date = ' + esc(selected.discoverydate) + '</div>' : '') +
+          (magText ? '<div>Discovery mag = ' + esc(magText) + '</div>' : '') +
+          (selected.redshift != null ? '<div>Redshift = ' + Number(selected.redshift) + '</div>' : '') +
+          '<div>RA/Dec = ' + esc(formatSky(selected.ra, selected.dec)) + '</div>' +
+          '<div>RA/Dec (deg) = ' + Number(selected.ra).toFixed(6) + ', ' + Number(selected.dec).toFixed(6) + '</div>' +
+          (selected.host ? '<div>Host = ' + esc(selected.host) + '</div>' : '') +
+          (selected.reporting_group ? '<div>Reporting group = ' + esc(selected.reporting_group) + '</div>' : '') +
+          (selected.source_group ? '<div>Source group = ' + esc(selected.source_group) + '</div>' : '') +
+          (selected.reporters ? '<div>Reporters = ' + esc(selected.reporters) + '</div>' : '') +
+          (selected.internal_names ? '<div>Internal names = ' + esc(selected.internal_names) + '</div>' : '') +
+          (selected.discovery_bibcode ? '<div>Discovery ADS = ' + esc(selected.discovery_bibcode) + '</div>' : '') +
+          (selected.class_bibcodes ? '<div>Classification ADS = ' + esc(selected.class_bibcodes) + '</div>' : '') +
+          (selected.lastmodified ? '<div>Last modified = ' + esc(selected.lastmodified) + '</div>' : '') +
+          (selected.objid ? '<div>TNS id = ' + esc(selected.objid) + '</div>' : '') +
+          (selected.url ? '<div><a href="' + esc(selected.url) + '" target="_blank" rel="noopener">Open on TNS</a></div>' : '');
         openPhotometry();
         return;
       }
@@ -877,6 +936,15 @@
       showGaia = on;
       updateGaiaCount();
     });
+    bindToggle(scope.querySelector('[data-show-tns]'), function (on) {
+      showTns = on;
+      if (selectedKind === 'tns' && !on) {
+        selected = null;
+        selectedKind = null;
+        showSelected();
+      }
+      updateTnsCount();
+    });
     bindToggle(scope.querySelector('[data-gaia-absolute]'), function (on) {
       gaiaAbsoluteOnly = on;
       if (selectedKind === 'gaia' && selected && visibleGaia().indexOf(selected) < 0) {
@@ -885,6 +953,27 @@
         showSelected();
       }
       updateGaiaCount();
+    });
+
+    document.addEventListener('campaign:select-source', function (event) {
+      var index = event && event.detail && event.detail.index;
+      if (index == null) {
+        return;
+      }
+      var match = null;
+      for (var i = 0; i < sources.length; i += 1) {
+        if (sources[i].index === index) {
+          match = sources[i];
+          break;
+        }
+      }
+      if (!match) {
+        return;
+      }
+      selected = match;
+      selectedKind = 'dolphot';
+      showSelected();
+      draw();
     });
 
     window.addEventListener('resize', function () {
@@ -939,17 +1028,38 @@
       gaiaCount.textContent = nUsed + ' / ' + nOn + ' Gaia stars used for absolute WCS';
     }
 
-    function applyPayload(payload, keepIndex, keepGaia) {
+    function updateTnsCount() {
+      var node = scope.querySelector('[data-tns-count]');
+      if (!node) {
+        return;
+      }
+      if (!tnsInfo || tnsInfo.available === false) {
+        node.textContent = (tnsInfo && tnsInfo.message) || 'TNS catalog has not been downloaded yet.';
+        return;
+      }
+      if (!showTns) {
+        node.textContent = (tnsInfo.n_on_image || 0) + ' TNS transients hidden';
+        return;
+      }
+      node.textContent = tnsInfo.message || ((tnsInfo.n_on_image || 0) + ' TNS transients on this mosaic');
+    }
+
+    function applyPayload(payload, keepIndex, keepGaia, keepTns) {
       meta = payload.reference;
       sources = payload.sources || [];
       gaiaInfo = payload.gaia || {};
       gaiaStars = gaiaInfo.stars || [];
+      tnsInfo = payload.tns || { available: false, objects: [], message: 'TNS catalog has not been downloaded yet.' };
+      tnsObjects = tnsInfo.objects || [];
       if (keepIndex != null) {
         selected = sources.filter(function (src) { return src.index === keepIndex; })[0] || null;
         selectedKind = selected ? 'source' : null;
       } else if (keepGaia != null) {
         selected = gaiaStars.filter(function (star) { return star.source_id === keepGaia; })[0] || null;
         selectedKind = selected ? 'gaia' : null;
+      } else if (keepTns != null) {
+        selected = tnsObjects.filter(function (obj) { return obj.objid === keepTns; })[0] || null;
+        selectedKind = selected ? 'tns' : null;
       } else {
         selected = null;
         selectedKind = null;
@@ -972,6 +1082,7 @@
         heading.textContent = meta.heading;
       }
       updateGaiaCount();
+      updateTnsCount();
       showSelected();
       if (gotoMark) {
         gotoSky(gotoMark.ra, gotoMark.dec);
@@ -1115,13 +1226,14 @@
       }
       var keepIndex = selected && selectedKind === 'source' ? selected.index : null;
       var keepGaia = selected && selectedKind === 'gaia' ? selected.source_id : null;
+      var keepTns = selected && selectedKind === 'tns' ? selected.objid : null;
       var cachedSources = sourcesCache[(selectedImageId || '') + (showCut ? '|rejects' : '|pass')];
       var cachedBitmap = bitmapCache[selectedImageId || ''];
 
       // Fast path: both assets already decoded in memory → draw only.
       if (cachedBitmap && cachedSources) {
         displayBitmap = cachedBitmap;
-        applyPayload(cachedSources, keepIndex, keepGaia);
+        applyPayload(cachedSources, keepIndex, keepGaia, keepTns);
         window.setTimeout(prefetchOthers, 50);
         return;
       }
@@ -1136,7 +1248,7 @@
         ? fetchSources(selectedImageId, { rejects: true })
         : fetchSources(selectedImageId);
       Promise.all([bitmapPromise, sourcesPromise]).then(function (parts) {
-        applyPayload(parts[1], keepIndex, keepGaia);
+        applyPayload(parts[1], keepIndex, keepGaia, keepTns);
         window.setTimeout(prefetchOthers, 50);
       }).catch(function () {
         var count = scope.querySelector('[data-source-count]');
@@ -1178,16 +1290,25 @@
   function setupSortableTables(scope) {
     (scope.querySelectorAll('[data-sortable]') || []).forEach(function (table) {
       var headers = table.querySelectorAll('thead th[data-sort]');
+      var imageTable = !!table.closest('[data-images-card]');
       headers.forEach(function (header, index) {
         header.setAttribute('role', 'button');
         header.tabIndex = 0;
         header.addEventListener('click', function () {
-          sortTable(table, headers, index);
+          if (imageTable) {
+            sortImageList(scope, headers, index);
+          } else {
+            sortTable(table, headers, index);
+          }
         });
         header.addEventListener('keydown', function (event) {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            sortTable(table, headers, index);
+            if (imageTable) {
+              sortImageList(scope, headers, index);
+            } else {
+              sortTable(table, headers, index);
+            }
           }
         });
       });
@@ -1241,7 +1362,146 @@
     return Number(value).toFixed(digits);
   }
 
-  function renderImages(root, images, nImages) {
+  var IMAGE_PAGE_SIZE = 50;
+  var imageList = [];
+  var imagePage = 0;
+  var imageSort = { index: null, dir: 'ascending' };
+  var IMAGE_FIELDS = [
+    'filename', 'telescope', 'instrument', 'filter', 'exptime',
+    'date_obs', 'ra', 'dec', 'size_display', 'obsid'
+  ];
+  var IMAGE_TYPES = [
+    'text', 'text', 'text', 'text', 'number',
+    'text', 'number', 'number', 'text', 'text'
+  ];
+
+  function imageSortValue(image, index) {
+    var value = image ? image[IMAGE_FIELDS[index]] : null;
+    if (value == null || value === '' || value === '—') {
+      return null;
+    }
+    if (IMAGE_TYPES[index] === 'number') {
+      var number = Number(value);
+      return isFinite(number) ? number : null;
+    }
+    return String(value).toLowerCase();
+  }
+
+  function sortedImages() {
+    var rows = imageList.slice();
+    if (imageSort.index == null) {
+      return rows;
+    }
+    var index = imageSort.index;
+    var dir = imageSort.dir === 'descending' ? -1 : 1;
+    rows.sort(function (left, right) {
+      var a = imageSortValue(left, index);
+      var b = imageSortValue(right, index);
+      if (a === null && b === null) {
+        return 0;
+      }
+      if (a === null) {
+        return 1;
+      }
+      if (b === null) {
+        return -1;
+      }
+      if (a < b) {
+        return -dir;
+      }
+      if (a > b) {
+        return dir;
+      }
+      return 0;
+    });
+    return rows;
+  }
+
+  function imageRow(image) {
+    return '<tr>' +
+      '<td>' + esc(image.filename) + '</td>' +
+      '<td>' + esc(image.telescope) + '</td>' +
+      '<td>' + esc(image.instrument) + '</td>' +
+      '<td>' + esc(image.filter) + '</td>' +
+      '<td>' + (image.exptime != null && isFinite(Number(image.exptime)) ? Number(image.exptime).toFixed(1) : '—') + '</td>' +
+      '<td>' + esc(image.date_obs || '—') + '</td>' +
+      '<td>' + fmtNum(image.ra, 5) + '</td>' +
+      '<td>' + fmtNum(image.dec, 5) + '</td>' +
+      '<td>' + esc(image.size_display || '—') + '</td>' +
+      '<td>' + esc(image.obsid || '') + '</td>' +
+      '</tr>';
+  }
+
+  function renderImagePage(root) {
+    var body = root.querySelector('[data-images-body]');
+    var pager = root.querySelector('[data-image-pager]');
+    var range = root.querySelector('[data-image-range]');
+    var prev = root.querySelector('[data-image-prev]');
+    var next = root.querySelector('[data-image-next]');
+    if (!body) {
+      return;
+    }
+    var rows = sortedImages();
+    var pages = Math.max(1, Math.ceil(rows.length / IMAGE_PAGE_SIZE));
+    if (imagePage >= pages) {
+      imagePage = pages - 1;
+    }
+    if (imagePage < 0) {
+      imagePage = 0;
+    }
+    var start = imagePage * IMAGE_PAGE_SIZE;
+    body.innerHTML = rows.slice(start, start + IMAGE_PAGE_SIZE).map(imageRow).join('');
+    if (!pager) {
+      return;
+    }
+    if (rows.length <= IMAGE_PAGE_SIZE) {
+      pager.hidden = true;
+      return;
+    }
+    pager.hidden = false;
+    if (range) {
+      var end = Math.min(start + IMAGE_PAGE_SIZE, rows.length);
+      range.textContent = (start + 1) + '-' + end + ' of ' + rows.length;
+    }
+    if (prev) {
+      prev.disabled = imagePage === 0;
+    }
+    if (next) {
+      next.disabled = imagePage >= pages - 1;
+    }
+  }
+
+  function sortImageList(root, headers, index) {
+    var header = headers[index];
+    var next = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+    headers.forEach(function (node) {
+      node.removeAttribute('aria-sort');
+    });
+    header.setAttribute('aria-sort', next);
+    imageSort.index = index;
+    imageSort.dir = next;
+    imagePage = 0;
+    renderImagePage(root);
+  }
+
+  function setupImagePager(root) {
+    var prev = root.querySelector('[data-image-prev]');
+    var next = root.querySelector('[data-image-next]');
+    if (prev) {
+      prev.addEventListener('click', function () {
+        imagePage -= 1;
+        renderImagePage(root);
+      });
+    }
+    if (next) {
+      next.addEventListener('click', function () {
+        imagePage += 1;
+        renderImagePage(root);
+      });
+    }
+  }
+
+  function renderImages(root, images, nImages, pending) {
     var body = root.querySelector('[data-images-body]');
     var count = root.querySelector('[data-image-count]');
     if (count && nImages != null) {
@@ -1250,26 +1510,21 @@
     if (!body) {
       return;
     }
-    if (!images || !images.length) {
+    var previousPage = imagePage;
+    imageList = images || [];
+    var pageCount = Math.max(1, Math.ceil(imageList.length / IMAGE_PAGE_SIZE));
+    imagePage = Math.min(previousPage, pageCount - 1);
+    if (!imageList.length) {
+      var pager = root.querySelector('[data-image-pager]');
+      if (pager) {
+        pager.hidden = true;
+      }
       body.innerHTML = '<tr data-images-placeholder><td colspan="10">' +
-        (nImages ? 'Loading image metadata…' : 'No downloaded science images yet.') +
+        (pending ? 'Loading image metadata…' : 'No downloaded science images yet.') +
         '</td></tr>';
       return;
     }
-    body.innerHTML = images.map(function (image) {
-      return '<tr>' +
-        '<td>' + esc(image.filename) + '</td>' +
-        '<td>' + esc(image.telescope) + '</td>' +
-        '<td>' + esc(image.instrument) + '</td>' +
-        '<td>' + esc(image.filter) + '</td>' +
-        '<td>' + (image.exptime != null && isFinite(Number(image.exptime)) ? Number(image.exptime).toFixed(1) : '—') + '</td>' +
-        '<td>' + esc(image.date_obs || '—') + '</td>' +
-        '<td>' + fmtNum(image.ra, 5) + '</td>' +
-        '<td>' + fmtNum(image.dec, 5) + '</td>' +
-        '<td>' + esc(image.size_display || '—') + '</td>' +
-        '<td>' + esc(image.obsid || '') + '</td>' +
-        '</tr>';
-    }).join('');
+    renderImagePage(root);
   }
 
   function renderCatalogs(root, catalogs) {
@@ -1318,27 +1573,474 @@
     if (!url) {
       return;
     }
-    fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-      .then(function (resp) { return resp.json(); })
-      .then(function (data) {
-        renderImages(root, data.images || [], data.n_images);
-        renderCatalogs(root, data.catalogs || []);
-        renderMosaics(root, data.mosaics || [], (data.reference || {}).id);
-        var heading = root.querySelector('[data-reference-heading]');
-        if (heading && data.reference && data.reference.heading) {
-          heading.textContent = data.reference.heading;
+    var mosaicKey = '';
+    function pull() {
+      fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(function (resp) {
+          if (!resp.ok) {
+            throw new Error('inventory');
+          }
+          return resp.json();
+        })
+        .then(function (data) {
+          renderImages(root, data.images || [], data.n_images, !!data.pending);
+          renderCatalogs(root, data.catalogs || []);
+          var mosaics = data.mosaics || [];
+          var key = mosaics.map(function (image) { return image.id; }).join('|');
+          if (key !== mosaicKey) {
+            mosaicKey = key;
+            renderMosaics(root, mosaics, (data.reference || {}).id);
+          }
+          var heading = root.querySelector('[data-reference-heading]');
+          if (heading && data.reference && data.reference.heading) {
+            heading.textContent = data.reference.heading;
+          }
+          var viewer = root.querySelector('[data-viewer]');
+          if (viewer && data.reference && data.reference.id && !viewer.dataset.imageId) {
+            viewer.dataset.imageId = data.reference.id;
+          }
+          if (data.pending) {
+            window.setTimeout(pull, 8000);
+          }
+        })
+        .catch(function () {
+          var body = root.querySelector('[data-images-body]');
+          if (body && body.querySelector('[data-images-placeholder]') && !imageList.length) {
+            body.innerHTML = '<tr data-images-placeholder><td colspan="10">Could not load image metadata.</td></tr>';
+          }
+          window.setTimeout(pull, 8000);
+        });
+    }
+    pull();
+  }
+
+  function setupCmdViewer(panel, page) {
+    if (!panel) {
+      return;
+    }
+    var scope = page || panel;
+    var host = panel.querySelector('[data-cmd-plot-host]');
+    if (!host) {
+      return;
+    }
+    var blueSel = panel.querySelector('[data-cmd-blue]');
+    var redSel = panel.querySelector('[data-cmd-red]');
+    var magSel = panel.querySelector('[data-cmd-mag]');
+    var goodToggle = panel.querySelector('[data-cmd-good]');
+    var plotBtn = panel.querySelector('[data-cmd-plot]');
+    var statusEl = panel.querySelector('[data-cmd-status]');
+    var countEl = panel.querySelector('[data-cmd-count]');
+    var infoEl = panel.querySelector('[data-cmd-info]');
+    var photometryUrlTemplate = panel.dataset.photometryUrlTemplate || '';
+    var cmdUrl = panel.dataset.cmdUrl || '';
+    var payload = null;
+    var plotted = [];
+    var selected = null;
+    var photometryCache = {};
+    var plotReady = false;
+
+    if (typeof window.Plotly === 'undefined') {
+      if (statusEl) {
+        statusEl.textContent = 'Plotly failed to load; CMD navigation is unavailable.';
+      }
+      return;
+    }
+
+    function setStatus(message) {
+      if (statusEl) {
+        statusEl.textContent = message || '';
+      }
+    }
+
+    function fillSelect(select, filters, selectedId) {
+      if (!select) {
+        return;
+      }
+      select.innerHTML = (filters || []).map(function (row) {
+        var id = row.id || '';
+        var sel = id === selectedId ? ' selected' : '';
+        return '<option value="' + esc(id) + '"' + sel + '>' + esc(row.label || id) + '</option>';
+      }).join('');
+    }
+
+    function labelFor(id) {
+      if (!payload || !payload.filters) {
+        return id || '';
+      }
+      for (var i = 0; i < payload.filters.length; i += 1) {
+        if (payload.filters[i].id === id) {
+          return payload.filters[i].label || id;
         }
-        var viewer = root.querySelector('[data-viewer]');
-        if (viewer && data.reference && data.reference.id && !viewer.dataset.imageId) {
-          viewer.dataset.imageId = data.reference.id;
+      }
+      return id || '';
+    }
+
+    function photometryUrlFor(index) {
+      if (!photometryUrlTemplate) {
+        return '';
+      }
+      return String(photometryUrlTemplate).replace(/\/sources\/0\//, '/sources/' + index + '/');
+    }
+
+    function withImage(url) {
+      if (!url) {
+        return url;
+      }
+      var imageId = panel.dataset.imageId || '';
+      var resolved = new URL(url, window.location.origin);
+      if (imageId) {
+        resolved.searchParams.set('image', imageId);
+      } else {
+        resolved.searchParams.delete('image');
+      }
+      return resolved.pathname + resolved.search;
+    }
+
+    function magRowHtml(mags) {
+      var keys = Object.keys(mags || {}).sort();
+      if (!keys.length) {
+        return '<div class="mag-row">No AB magnitudes</div>';
+      }
+      return keys.map(function (key) {
+        var row = mags[key] || {};
+        var label = labelFor(key);
+        var text = row.mag != null ? Number(row.mag).toFixed(3) : '—';
+        if (row.magerr != null) {
+          text += ' ± ' + Number(row.magerr).toFixed(3);
         }
-      })
-      .catch(function () {
-        var body = root.querySelector('[data-images-body]');
-        if (body && body.querySelector('[data-images-placeholder]')) {
-          body.innerHTML = '<tr><td colspan="10">Could not load image metadata.</td></tr>';
+        return '<div class="mag-row">' + esc(label) + ' = ' + esc(text) + '</div>';
+      }).join('');
+    }
+
+    function showSelectedInfo() {
+      if (!infoEl) {
+        return;
+      }
+      if (!selected) {
+        infoEl.textContent = 'Click a CMD point to inspect photometry and DOLPHOT metadata.';
+        return;
+      }
+      var color = null;
+      var blue = blueSel && blueSel.value;
+      var red = redSel && redSel.value;
+      if (blue && red && selected.mags[blue] && selected.mags[red]) {
+        color = Number(selected.mags[blue].mag) - Number(selected.mags[red].mag);
+      }
+      infoEl.innerHTML =
+        '<div class="source-title">Source ' + selected.index + '</div>' +
+        (color != null ? '<div class="mag-row">Color = ' + color.toFixed(3) + '</div>' : '') +
+        magRowHtml(selected.mags) +
+        (selected.ra != null
+          ? '<div>RA/Dec = ' + Number(selected.ra).toFixed(6) + ', ' + Number(selected.dec).toFixed(6) + '</div>'
+          : '') +
+        (selected.x != null
+          ? '<div>x,y = ' + Number(selected.x).toFixed(2) + ', ' + Number(selected.y).toFixed(2) + '</div>'
+          : '') +
+        '<div>SNR = ' + Number(selected.snr || 0).toFixed(2) + '</div>' +
+        '<div>sharp = ' + Number(selected.sharp || 0).toFixed(3) + '</div>' +
+        '<div>crowd = ' + Number(selected.crowd || 0).toFixed(3) + '</div>' +
+        (selected.chi != null ? '<div>χ² = ' + Number(selected.chi).toFixed(3) + '</div>' : '') +
+        (selected.roundness != null
+          ? '<div>round = ' + Number(selected.roundness).toFixed(3) + '</div>'
+          : '') +
+        '<div>type = ' + selected.type + (selected.passed ? ' (passed cuts)' : ' (rejected)') + '</div>';
+    }
+
+    function loadPhotometry(index) {
+      var panelPhot = scope.querySelector('[data-photometry-panel]');
+      var photTitle = scope.querySelector('[data-photometry-title]');
+      var photStatus = scope.querySelector('[data-photometry-status]');
+      var photTables = scope.querySelector('[data-photometry-tables]');
+      if (!panelPhot || !photTables) {
+        return;
+      }
+      var cacheKey = (panel.dataset.imageId || '') + '|' + index;
+      function render(payloadPhot) {
+        if (photTitle) {
+          photTitle.textContent = 'Source ' + payloadPhot.index + ' photometry';
         }
+        if (photStatus) {
+          photStatus.textContent = 'Loaded from CMD selection.';
+        }
+        photTables.innerHTML =
+          photometryTableHtml('Per-epoch photometry', payloadPhot.epochs || [], 'MJD') +
+          photometryTableHtml('Combined by filter', payloadPhot.combined || [], 'Average MJD');
+      }
+      if (photometryCache[cacheKey]) {
+        render(photometryCache[cacheKey]);
+        return;
+      }
+      var url = withImage(photometryUrlFor(index));
+      if (!url) {
+        return;
+      }
+      if (photStatus) {
+        photStatus.textContent = 'Loading photometry for source ' + index + '…';
+      }
+      fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(function (resp) {
+          if (!resp.ok) {
+            throw new Error('photometry ' + resp.status);
+          }
+          return resp.json();
+        })
+        .then(function (payloadPhot) {
+          photometryCache[cacheKey] = payloadPhot;
+          render(payloadPhot);
+        })
+        .catch(function () {
+          if (photStatus) {
+            photStatus.textContent = 'Could not load photometry for source ' + index + '.';
+          }
+        });
+    }
+
+    function selectPoint(pt) {
+      selected = pt ? pt.source : null;
+      showSelectedInfo();
+      draw(false);
+      if (selected) {
+        loadPhotometry(selected.index);
+        document.dispatchEvent(new CustomEvent('campaign:select-source', {
+          detail: { index: selected.index, source: selected },
+        }));
+      }
+    }
+
+    function padRange(minVal, maxVal, frac) {
+      if (!isFinite(minVal) || !isFinite(maxVal)) {
+        return [minVal, maxVal];
+      }
+      if (minVal === maxVal) {
+        var pad = Math.max(0.1, Math.abs(minVal) * 0.05 || 0.1);
+        return [minVal - pad, maxVal + pad];
+      }
+      var span = maxVal - minVal;
+      var extra = span * (frac == null ? 0.05 : frac);
+      return [minVal - extra, maxVal + extra];
+    }
+
+    function draw(resetView) {
+      var blue = blueSel && blueSel.value;
+      var red = redSel && redSel.value;
+      var magKey = magSel && magSel.value;
+      var xs = plotted.map(function (pt) { return pt.color; });
+      var ys = plotted.map(function (pt) { return pt.mag; });
+      var texts = plotted.map(function (pt) {
+        return 'Source ' + pt.index +
+          '<br>color = ' + pt.color.toFixed(3) +
+          '<br>mag = ' + pt.mag.toFixed(3);
       });
+      var colors = plotted.map(function (pt) {
+        return selected && pt.index === selected.index ? '#c2410c' : '#1f6feb';
+      });
+      var sizes = plotted.map(function (pt) {
+        return selected && pt.index === selected.index ? 11 : 6;
+      });
+      var xRange = [-1, 1];
+      var yRange = [28, 18];
+      if (xs.length) {
+        xRange = padRange(Math.min.apply(null, xs), Math.max.apply(null, xs), 0.05);
+        var magPad = padRange(Math.min.apply(null, ys), Math.max.apply(null, ys), 0.05);
+        // Bright magnitudes at the top.
+        yRange = [magPad[1], magPad[0]];
+      }
+      var trace = {
+        type: 'scattergl',
+        mode: 'markers',
+        x: xs,
+        y: ys,
+        text: texts,
+        customdata: plotted.map(function (pt) { return pt.index; }),
+        hovertemplate: '%{text}<extra></extra>',
+        marker: {
+          color: colors,
+          size: sizes,
+          opacity: 0.85,
+          line: { width: 0 },
+        },
+      };
+      var layout = {
+        margin: { l: 60, r: 20, t: 24, b: 52 },
+        paper_bgcolor: '#fafbfc',
+        plot_bgcolor: '#fafbfc',
+        xaxis: {
+          title: labelFor(blue) + ' − ' + labelFor(red),
+          zeroline: false,
+          showline: true,
+          mirror: true,
+        },
+        yaxis: {
+          title: labelFor(magKey),
+          zeroline: false,
+          showline: true,
+          mirror: true,
+        },
+        dragmode: 'pan',
+        hovermode: 'closest',
+        showlegend: false,
+      };
+      if (resetView || !plotReady) {
+        layout.xaxis.autorange = false;
+        layout.xaxis.range = xRange;
+        layout.yaxis.autorange = false;
+        layout.yaxis.range = yRange;
+        layout.uirevision = 'cmd-full-range-' + blue + '-' + red + '-' + magKey;
+      } else {
+        // Keep the user's current zoom/pan while updating marker colors.
+        layout.uirevision = (host.layout && host.layout.uirevision) || 'cmd-keep-zoom';
+        if (host.layout && host.layout.xaxis && host.layout.xaxis.range) {
+          layout.xaxis.autorange = false;
+          layout.xaxis.range = host.layout.xaxis.range.slice();
+        }
+        if (host.layout && host.layout.yaxis && host.layout.yaxis.range) {
+          layout.yaxis.autorange = false;
+          layout.yaxis.range = host.layout.yaxis.range.slice();
+        }
+      }
+      if (!plotted.length) {
+        layout.annotations = [{
+          text: 'No sources for this filter combination.',
+          showarrow: false,
+          xref: 'paper',
+          yref: 'paper',
+          x: 0.5,
+          y: 0.5,
+          font: { color: '#6b7785', size: 13 },
+        }];
+      }
+      var config = {
+        responsive: true,
+        displaylogo: false,
+        scrollZoom: true,
+        modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d'],
+        toImageButtonOptions: { format: 'png', filename: 'cmd' },
+      };
+      var runner = plotReady
+        ? window.Plotly.react(host, [trace], layout, config)
+        : window.Plotly.newPlot(host, [trace], layout, config);
+      runner.then(function () {
+        plotReady = true;
+        host.removeAllListeners && host.removeAllListeners('plotly_click');
+        host.on('plotly_click', function (event) {
+          if (!event || !event.points || !event.points.length) {
+            return;
+          }
+          var idx = event.points[0].pointIndex;
+          selectPoint(plotted[idx] || null);
+        });
+      });
+    }
+
+    function replot() {
+      plotted = [];
+      selected = null;
+      showSelectedInfo();
+      if (!payload) {
+        plotReady = false;
+        draw(true);
+        return;
+      }
+      var blue = blueSel && blueSel.value;
+      var red = redSel && redSel.value;
+      var magKey = magSel && magSel.value;
+      if (!blue || !red || !magKey || blue === red) {
+        setStatus('Choose two different filters for color, plus a magnitude filter.');
+        plotReady = false;
+        draw(true);
+        return;
+      }
+      (payload.sources || []).forEach(function (src) {
+        var mb = src.mags && src.mags[blue];
+        var mr = src.mags && src.mags[red];
+        var mm = src.mags && src.mags[magKey];
+        if (!mb || !mr || !mm || mb.mag == null || mr.mag == null || mm.mag == null) {
+          return;
+        }
+        var color = Number(mb.mag) - Number(mr.mag);
+        var mag = Number(mm.mag);
+        if (!isFinite(color) || !isFinite(mag)) {
+          return;
+        }
+        plotted.push({
+          index: src.index,
+          color: color,
+          mag: mag,
+          source: src,
+        });
+      });
+      if (!plotted.length) {
+        setStatus('No sources have all three selected measurements.');
+        if (countEl) {
+          countEl.textContent = '';
+        }
+        plotReady = false;
+        draw(true);
+        return;
+      }
+      setStatus(
+        (payload.good_only ? 'Good sources' : 'All sources') +
+        ' from ' + (payload.phot || 'catalog') + '.'
+      );
+      if (countEl) {
+        countEl.textContent = plotted.length + ' sources plotted' +
+          (payload.n_returned != null ? ' (' + payload.n_returned + ' in CMD catalog)' : '') + '.';
+      }
+      plotReady = false;
+      draw(true);
+    }
+
+    function fetchCatalog() {
+      if (!cmdUrl) {
+        setStatus('CMD endpoint is not configured.');
+        return;
+      }
+      var good = !goodToggle || goodToggle.checked;
+      var url = withImage(cmdUrl);
+      url += (url.indexOf('?') >= 0 ? '&' : '?') + 'good=' + (good ? '1' : '0');
+      setStatus('Loading CMD catalog…');
+      fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(function (resp) {
+          if (!resp.ok) {
+            throw new Error('cmd ' + resp.status);
+          }
+          return resp.json();
+        })
+        .then(function (data) {
+          payload = data;
+          var defaults = data.defaults || {};
+          fillSelect(blueSel, data.filters, defaults.blue);
+          fillSelect(redSel, data.filters, defaults.red);
+          fillSelect(magSel, data.filters, defaults.mag);
+          replot();
+        })
+        .catch(function () {
+          payload = null;
+          plotted = [];
+          setStatus('Could not load CMD catalog.');
+          plotReady = false;
+          draw(true);
+        });
+    }
+
+    if (plotBtn) {
+      plotBtn.addEventListener('click', function () {
+        replot();
+      });
+    }
+    if (goodToggle) {
+      goodToggle.addEventListener('change', function () {
+        fetchCatalog();
+      });
+    }
+    var mosaicSelect = scope.querySelector('[data-reference-select]');
+    if (mosaicSelect) {
+      mosaicSelect.addEventListener('change', function () {
+        panel.dataset.imageId = mosaicSelect.value || '';
+        fetchCatalog();
+      });
+    }
+    fetchCatalog();
   }
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -1349,7 +2051,9 @@
     pollStatus(root.dataset.statusUrl);
     setupDispatch(root.querySelector('[data-dispatch-form]'));
     setupViewer(root.querySelector('[data-viewer]'), root);
+    setupCmdViewer(root.querySelector('[data-cmd-panel]'), root);
     setupSortableTables(root);
+    setupImagePager(root);
     loadInventory(root);
   });
 })();

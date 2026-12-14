@@ -1,6 +1,7 @@
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
@@ -10,10 +11,12 @@ from manager.st123.inventory import (
     has_science_fits,
     infer_stages,
     remaining_stages,
+    _argv_targets_root,
     _dolphot_run_timing,
     _format_image_size,
     _format_timestamp,
     _science_fits,
+    _stage_key_from_argv,
 )
 
 
@@ -162,6 +165,32 @@ class ScienceFitsWalkTests(SimpleTestCase):
             self.assertEqual(download['started_at'], '2026-10-11T20:51:04')
             self.assertEqual(download['ended_at'], '2026-10-11T21:02:06')
             self.assertEqual(download['duration'], '11m 02s')
+
+    def test_live_stage_stays_in_progress_after_files_land(self):
+        argv = [
+            '/opt/st123/bin/python',
+            '/opt/st123/bin/download',
+            '--base-dir',
+            '/data/ckilpatrick/go18338/ngc1365',
+        ]
+        self.assertEqual(_stage_key_from_argv(argv), 'download')
+        self.assertTrue(_argv_targets_root(argv, '/data/ckilpatrick/go18338/ngc1365'))
+        self.assertFalse(_argv_targets_root(argv, '/data/ckilpatrick/go18338/ngc1365b'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            download = root / 'download' / 'HST' / 'WFC3' / 'F625W' / '1'
+            download.mkdir(parents=True)
+            (download / 'frame_flc.fits').write_bytes(b'simple')
+            stored = {'stages': {'download': {'state': 'completed'}}}
+            with patch('manager.st123.inventory.live_stage_keys', return_value={'download'}):
+                rows = infer_stages(root, stored, detailed=False)
+            by_key = {row['key']: row for row in rows}
+            self.assertEqual(by_key['download']['state'], 'running')
+            self.assertEqual(by_key['download']['state_label'], 'in progress')
+            self.assertEqual(by_key['align']['state'], 'pending')
+            with patch('manager.st123.inventory.live_stage_keys', return_value=set()):
+                done = infer_stages(root, stored, detailed=False)
+            self.assertEqual({row['key']: row for row in done}['download']['state'], 'completed')
 
 
 class TimestampFormatTests(SimpleTestCase):

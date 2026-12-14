@@ -517,6 +517,19 @@ def sync_program_targets(
         if record['ready'] and create_dirs and not dry_run:
             Path(record['base_dir']).mkdir(parents=True, exist_ok=True)
 
+    # Visit sync rebuilds the catalog from APT. Keep hand-added targets so
+    # a resync does not drop them from the campaign page.
+    names = {row.get('name') for row in records}
+    for row in previous.values():
+        if not isinstance(row, dict):
+            continue
+        if row.get('source') != 'manual' or not row.get('name'):
+            continue
+        if row.get('name') in names:
+            continue
+        records.append(row)
+        names.add(row.get('name'))
+
     payload = {
         'program_id': pid,
         'updated_at': datetime.now(timezone.utc).replace(microsecond=0).isoformat(),

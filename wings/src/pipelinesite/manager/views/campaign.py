@@ -16,8 +16,9 @@ from manager.st123.gaia import format_wcs_quality, load_gaia_overlay
 from manager.st123.hdf5_export import ensure_catalog_hdf5
 from manager.st123.inventory import (
     build_campaign_status,
-    build_page_inventory,
+    build_cmd_catalog,
     discover_phot_files,
+    page_inventory_payload,
     discover_reference_for_phot,
     discover_reference_image,
     dispatch_availability,
@@ -32,6 +33,7 @@ from manager.st123.config import mosaic_preview_static_base_url
 from manager.st123.preview import build_preview, choose_preview_file
 from manager.st123.runner import spawn_job
 from manager.st123.sky import read_image_header
+from manager.st123.tns import transients_on_image
 
 
 def _status(target=None, *, heavy=False):
@@ -96,7 +98,7 @@ def campaign_status(request, name=None):
 @require_GET
 def target_inventory(request, name):
     spec = _spec_or_404(name)
-    return JsonResponse(build_page_inventory(spec.base_dir))
+    return JsonResponse(page_inventory_payload(spec.base_dir))
 
 
 @require_POST
@@ -181,7 +183,10 @@ def reference_sources(request, name=None):
     payload = ensure_sources_overlay(spec.base_dir, image_id=image_id)
     if payload is None:
         raise Http404('Catalog overlay is not available yet')
-    response = JsonResponse(_filter_overlay_payload(payload, include_rejects=include_rejects))
+    body = dict(_filter_overlay_payload(payload, include_rejects=include_rejects))
+    reference = body.get('reference') or {}
+    body['tns'] = transients_on_image(reference.get('wcs'))
+    response = JsonResponse(body)
     response['Cache-Control'] = 'private, max-age=300'
     return response
 
@@ -194,6 +199,29 @@ def reference_source_photometry(request, name, index: int):
         raise Http404('Source photometry is not available')
     response = JsonResponse(payload)
     response['Cache-Control'] = 'private, max-age=120'
+    return response
+
+
+@require_GET
+def target_cmd(request, name):
+    """Color-magnitude diagram catalog JSON for the target page CMD viewer."""
+    spec = _spec_or_404(name)
+    good_only = str(request.GET.get('good') or '1').lower() not in {
+        '0',
+        'false',
+        'no',
+        'off',
+        'all',
+    }
+    payload = build_cmd_catalog(
+        spec.base_dir,
+        image_id=_image_id(request),
+        good_only=good_only,
+    )
+    if payload is None:
+        raise Http404('CMD catalog is not available yet')
+    response = JsonResponse(payload)
+    response['Cache-Control'] = 'private, max-age=300'
     return response
 
 

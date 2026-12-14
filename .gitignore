@@ -32,6 +32,9 @@ docs/source/_templates
 # Local scratch / throwaway experiments
 scratch/
 
+# Daily TNS public-object catalog (downloaded by the tns_public cron)
+var/tns/
+
 # Local pipelinesite demo
 wings/src/pipelinesite/.venv/
 wings/src/pipelinesite/.venv312/

@@ -183,22 +183,17 @@ def build_filter_plan(
             if not instrument or not filt:
                 continue
             phot = _ensure_filter(plan, instrument, filt)
-            # Always collect rates for multi-chip/frame AB; a single per-chip
-            # "Instrumental magnitude" is a poor substitute for the stack.
+            # Collect per-chip rates for a stacked AB mag. Do NOT bind a single
+            # chip's "Instrumental magnitude" / uncertainty onto filter-level
+            # vega_idx -- those are not combined VEGAMAGs and produce absurd AB
+            # values after vega_to_ab (seen for WFC3 F336W chips).
             if field == 'Normalized count rate':
                 phot.rate_idxs.append(idx)
             elif field == 'Normalized count rate uncertainty':
                 phot.rateerr_idxs.append(idx)
-            elif field == 'Instrumental ABMAG magnitude':
+            elif field == 'Instrumental ABMAG magnitude' and phot.vega_idx is None:
                 phot.vega_idx = idx
                 phot.is_ab = True
-            elif field in {
-                'Instrumental VEGAMAG magnitude',
-                'Instrumental magnitude',
-            } and phot.vega_idx is None:
-                phot.vega_idx = idx
-            elif field == 'Magnitude uncertainty' and phot.magerr_idx is None:
-                phot.magerr_idx = idx
             if phot.zp_ab is None:
                 phot.zp_ab = ab_zeropoint(meta.get('photflam'), meta.get('photplam'))
             continue
@@ -313,36 +308,108 @@ def _mag_row(
     return row
 
 
+def _ab_from_vega(
+    *,
+    instrument: str,
+    filt: str,
+    vega: float | None,
+    is_ab: bool,
+) -> tuple[float | None, str | None]:
+    """Convert a DOLPHOT instrumental magnitude into AB, if possible."""
+    if vega is None or abs(vega) >= _SENTINEL_MAG:
+        return None, None
+    if is_ab:
+        return float(vega), 'dolphot_ab'
+    offset = vega_to_ab_offset(instrument, filt)
+    if offset is None:
+        return None, None
+    return float(vega) + float(offset), 'vega_to_ab'
+
+
+def _count_rate_ab(
+    parts: list[str],
+    phot: FilterPhot,
+    *,
+    max_mag: float = 32.0,
+) -> tuple[float | None, float | None]:
+    """
+    AB mag from stacked DOLPHOT count rates, or ``(None, None)``.
+
+    Near-zero rates (common on WFPC2 chips with no real detection) can still
+    produce a finite AB mag near 38-40 with a tiny formal error. Reject those
+    unless the implied magnitude is in a plausible detection range.
+    """
+    if phot.zp_ab is None or not phot.rate_idxs:
+        return None, None
+    combined = _combine_rates(parts, phot)
+    if combined is None:
+        return None, None
+    rate, rate_err = combined
+    if rate <= 0:
+        return None, None
+    mag = float(phot.zp_ab) - 2.5 * math.log10(rate)
+    if mag < 0 or mag > max_mag:
+        return None, None
+    magerr = (2.5 / math.log(10)) * (rate_err / rate)
+    if magerr is not None and (magerr <= 0 or magerr >= _SENTINEL_ERR):
+        magerr = None
+    return mag, None if magerr is None else float(magerr)
+
+
 def row_ab_mags(parts: list[str], plan: list[FilterPhot]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for phot in plan:
         mag = None
         magerr = None
         source = None
-        # Prefer stacked count rates when available (multi-chip DOLPHOT runs).
-        if phot.zp_ab is not None and phot.rate_idxs:
-            combined = _combine_rates(parts, phot)
-            if combined is not None:
-                rate, rate_err = combined
-                mag = phot.zp_ab - 2.5 * math.log10(rate)
-                magerr = (2.5 / math.log(10)) * (rate_err / rate)
-                source = 'count_rate'
         vega = _safe_float(parts, phot.vega_idx)
         verr = _safe_float(parts, phot.magerr_idx)
-        if mag is None and vega is not None and abs(vega) < _SENTINEL_MAG:
-            if phot.is_ab:
-                mag = vega
-                source = 'dolphot_ab'
-            else:
-                offset = vega_to_ab_offset(phot.instrument, phot.filt)
-                if offset is not None:
-                    mag = vega + offset
-                    source = 'vega_to_ab'
-            if verr is not None and 0 <= verr < _SENTINEL_ERR:
-                magerr = verr
-        elif mag is not None and magerr is None and verr is not None and 0 <= verr < _SENTINEL_ERR:
-            magerr = verr
-        if mag is None or mag > 40:
+        # Stacked count rates first (multi-chip WFC3 has no combined VEGAMAG
+        # block -- only per-chip instrumental mags that must not be used here).
+        # Fall back to combined VEGAMAG/ABMAG when rates are absent/unusable
+        # (typical for WFPC2 filter totals).
+        rate_mag, rate_err = _count_rate_ab(parts, phot)
+        vega_ok = (
+            vega is not None
+            and abs(vega) < _SENTINEL_MAG
+            and verr is not None
+            and 0 <= verr < _SENTINEL_ERR
+        )
+        vega_mag = None
+        vega_source = None
+        if vega_ok:
+            vega_mag, vega_source = _ab_from_vega(
+                instrument=phot.instrument,
+                filt=phot.filt,
+                vega=vega,
+                is_ab=phot.is_ab,
+            )
+            if vega_mag is not None and (vega_mag < 10 or vega_mag > 32):
+                # Unphysical for these deep HST fields (sat. / sentinel misuse).
+                vega_mag = None
+                vega_source = None
+        if rate_mag is not None:
+            mag, magerr, source = rate_mag, rate_err, 'count_rate'
+            # If a trustworthy combined VEGAMAG exists and rates look like noise
+            # relative to it, keep the VEGAMAG instead.
+            if (
+                vega_mag is not None
+                and rate_mag > 32
+            ):
+                mag, magerr, source = vega_mag, verr, vega_source
+            elif (
+                vega_mag is not None
+                and abs(rate_mag - vega_mag) > 2.5
+                and phot.rate_idxs
+                and rate_mag > vega_mag + 2.5
+            ):
+                # Tiny rates inventing a much fainter mag than VEGAMAG.
+                mag, magerr, source = vega_mag, verr, vega_source
+        elif vega_mag is not None:
+            mag, magerr, source = vega_mag, verr, vega_source
+        else:
+            continue
+        if mag is None or mag < 10 or mag > 32:
             continue
         out.append(
             _mag_row(
@@ -447,38 +514,35 @@ def _epoch_mag(parts: list[str], phot: EpochPhot) -> dict[str, Any] | None:
     mag = None
     magerr = None
     source = None
-    if phot.zp_ab is not None and phot.rate_idxs:
-        combined = _combine_rates(
-            parts,
-            FilterPhot(
-                instrument=phot.instrument,
-                filt=phot.filt,
-                rate_idxs=phot.rate_idxs,
-                rateerr_idxs=phot.rateerr_idxs,
-                zp_ab=phot.zp_ab,
-            ),
-        )
-        if combined is not None:
-            rate, rate_err = combined
-            mag = phot.zp_ab - 2.5 * math.log10(rate)
-            magerr = (2.5 / math.log(10)) * (rate_err / rate)
-            source = 'count_rate'
     vega = _safe_float(parts, phot.vega_idx)
     verr = _safe_float(parts, phot.magerr_idx)
-    if mag is None and vega is not None and abs(vega) < _SENTINEL_MAG:
-        if phot.is_ab:
-            mag = vega
-            source = 'dolphot_ab'
-        else:
-            offset = vega_to_ab_offset(phot.instrument, phot.filt)
-            if offset is not None:
-                mag = vega + offset
-                source = 'vega_to_ab'
-        if verr is not None and 0 <= verr < _SENTINEL_ERR:
+    vega_ok = (
+        vega is not None
+        and abs(vega) < _SENTINEL_MAG
+        and verr is not None
+        and 0 <= verr < _SENTINEL_ERR
+    )
+    if vega_ok:
+        mag, source = _ab_from_vega(
+            instrument=phot.instrument,
+            filt=phot.filt,
+            vega=vega,
+            is_ab=phot.is_ab,
+        )
+        if mag is not None:
             magerr = verr
-    elif mag is not None and magerr is None and verr is not None and 0 <= verr < _SENTINEL_ERR:
-        magerr = verr
-    if mag is None or mag > 40:
+    else:
+        proxy = FilterPhot(
+            instrument=phot.instrument,
+            filt=phot.filt,
+            rate_idxs=phot.rate_idxs,
+            rateerr_idxs=phot.rateerr_idxs,
+            zp_ab=phot.zp_ab,
+        )
+        mag, magerr = _count_rate_ab(parts, proxy)
+        if mag is not None:
+            source = 'count_rate'
+    if mag is None or mag > 32:
         return None
     return _mag_row(
         instrument=phot.instrument,
