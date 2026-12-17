@@ -53,6 +53,12 @@ def local_image_tokens(base_dir: Path) -> set[str]:
     return tokens
 
 
+def _id_on_disk(needle: str, have: set[str]) -> bool:
+    if len(needle) < 6:
+        return False
+    return any(needle in token or token.startswith(needle) for token in have)
+
+
 def obs_on_disk(obs_id: str, tokens: Iterable[str]) -> bool:
     key = _norm_id(obs_id)
     if not key:
@@ -60,11 +66,13 @@ def obs_on_disk(obs_id: str, tokens: Iterable[str]) -> bool:
     have = {token for token in (_norm_id(item) for item in tokens) if token}
     if key in have:
         return True
+    # Association names (ifxh27010) share a prefix with exposure files
+    # (ifxh27dpq_flc). HLS product names put that visit root at the end
+    # (hst_18338_27_wfc3_uvis_f336w_ifxh27).
     for n in (9, 8, 6):
         if len(key) < n:
             continue
-        prefix = key[:n]
-        if any(prefix in token or token.startswith(prefix) for token in have):
+        if _id_on_disk(key[:n], have) or _id_on_disk(key[-n:], have):
             return True
     return False
 

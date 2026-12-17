@@ -115,6 +115,24 @@ class MastUpdateLogicTests(TestCase):
                 )
                 self.assertEqual(cleared['n_new_targets'], 0)
 
+    def test_hls_obs_id_matches_exposure_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = _spec(name='eso494-026', base_dir=root / 'eso494-026')
+            folder = spec.base_dir / 'download' / 'HST' / 'WFC3' / 'F336W' / '455827357'
+            folder.mkdir(parents=True)
+            (folder / 'ifxh27dpq_flc.fits').write_bytes(b'')
+            tokens = local_image_tokens(spec.base_dir)
+            self.assertTrue(
+                obs_on_disk('hst_18338_27_wfc3_uvis_f336w_ifxh27', tokens)
+            )
+            self.assertTrue(
+                obs_on_disk('hst_18338_27_wfc3_uvis_total_ifxh27', tokens)
+            )
+            self.assertFalse(
+                obs_on_disk('hst_18338_25_wfc3_uvis_f336w_ifxh25', tokens)
+            )
+
     def test_run_campaign_pipeline_is_serial(self):
         specs = [_spec(name='a'), _spec(name='b', ra=1.0, dec=1.0)]
         seen = []
